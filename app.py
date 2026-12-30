@@ -1,5 +1,6 @@
 import logging
 import os
+from database import get_db_connection
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
@@ -22,11 +23,6 @@ def internal_server_error(error):
         "error": "Internal server error"
     }), 500
 
-# Temporary in-memory task storage
-tasks = [
-    {"id": 1, "title": "Learn Linux", "completed": False},
-    {"id": 2, "title": "Learn Docker", "completed": False}
-]
 
 # Health check endpoint
 @app.route("/health", methods=["GET"])
@@ -40,64 +36,170 @@ def health():
     }), 200
 
 
-# Get all tasks
 @app.route("/tasks", methods=["GET"])
 def get_tasks():
-    return jsonify(tasks), 200
+    conn = get_db_connection()
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT id, title, completed
+                FROM tasks
+                ORDER BY id;
+            """)
+
+            rows = cur.fetchall()
+
+            tasks = [
+                {
+                    "id": row[0],
+                    "title": row[1],
+                    "completed": row[2]
+                }
+                for row in rows
+            ]
+
+        return jsonify(tasks), 200
+
+    finally:
+        conn.close()
+
 
 
 # Create a new task
 @app.route("/tasks", methods=["POST"])
 def create_task():
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({"error": "A valid JSON object is required"}), 400
 
     if not isinstance(data.get("title"), str) or not data["title"].strip():
         logger.warning("Task creation rejected: invalid title")
         return jsonify({"error": "A valid task title is required"}), 400
 
-    new_task = {
-        "id": max((task["id"] for task in tasks), default=0) + 1,
-        "title": data["title"].strip(),
-        "completed": False
-    }
+    conn = get_db_connection()
 
-    tasks.append(new_task)
-    logger.info("Task created successfully: task_id=%s", new_task["id"])
-    return jsonify(new_task), 201
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO tasks (title)
+                VALUES (%s)
+                RETURNING id, title, completed;
+            """, (data["title"].strip(),))
+
+            row = cur.fetchone()
+            conn.commit()
+
+            new_task = {
+                "id": row[0],
+                "title": row[1],
+                "completed": row[2]
+            }
+
+        logger.info("Task created successfully: task_id=%s", new_task["id"])
+
+        return jsonify(new_task), 201
+
+    finally:
+        conn.close()
 
 
 # Update an existing task
 @app.route("/tasks/<int:task_id>", methods=["PUT"])
 def update_task(task_id):
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
 
-    for task in tasks:
-        if task["id"] == task_id:
-            if "title" in data:
-                if not isinstance(data["title"], str) or not data["title"].strip():
-                    return jsonify({"error": "Invalid title"}), 400
-                task["title"] = data["title"].strip()
+    if not isinstance(data, dict):
+        return jsonify({"error": "A valid JSON object is required"}), 400
 
-            if "completed" in data:
-                if not isinstance(data["completed"], bool):
-                    return jsonify({"error": "Completed must be true or false"}), 400
-                task["completed"] = data["completed"]
+    updates = []
+    values = []
 
-            return jsonify(task), 200
+    if "title" in data:
+        if not isinstance(data["title"], str) or not data["title"].strip():
+            return jsonify({"error": "Invalid title"}), 400
 
-    return jsonify({"error": "Task not found"}), 404
+        updates.append("title = %s")
+        values.append(data["title"].strip())
+
+    if "completed" in data:
+        if not isinstance(data["completed"], bool):
+            return jsonify({"error": "Completed must be true or false"}), 400
+
+        updates.append("completed = %s")
+        values.append(data["completed"])
+
+    conn = get_db_connection()
+
+    try:
+        with conn.cursor() as cur:
+
+            if updates:
+                values.append(task_id)
+
+                query = f"""
+                    UPDATE tasks
+                    SET {", ".join(updates)}
+                    WHERE id = %s
+                    RETURNING id, title, completed;
+                """
+
+                cur.execute(query, values)
+                row = cur.fetchone()
+                conn.commit()
+
+            else:
+                cur.execute("""
+                    SELECT id, title, completed
+                    FROM tasks
+                    WHERE id = %s;
+                """, (task_id,))
+
+                row = cur.fetchone()
+
+            if row is None:
+                return jsonify({"error": "Task not found"}), 404
+
+            updated_task = {
+                "id": row[0],
+                "title": row[1],
+                "completed": row[2]
+            }
+
+        return jsonify(updated_task), 200
+
+    finally:
+        conn.close()
 
 
 # Delete a task
 @app.route("/tasks/<int:task_id>", methods=["DELETE"])
 def delete_task(task_id):
-    for task in tasks:
-        if task["id"] == task_id:
-            tasks.remove(task)
-            return jsonify({"message": "Task deleted"}), 200
+    conn = get_db_connection()
 
-    return jsonify({"error": "Task not found"}), 404
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                DELETE FROM tasks
+                WHERE id = %s
+                RETURNING id;
+            """, (task_id,))
+
+            row = cur.fetchone()
+            conn.commit()
+
+            if row is None:
+                return jsonify({"error": "Task not found"}), 404
+
+        logger.info("Task deleted successfully: task_id=%s", task_id)
+
+        return jsonify({"message": "Task deleted"}), 200
+
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=APP_PORT, debug=False)
+
