@@ -55,3 +55,11 @@ jobs:
       - name: Run pytest
         run: |
           python -m pytest -v
+
+      - name: Build Docker image
+        run: |
+          docker build -t task-manager:${{ github.sha }} .
+
+      - name: Verify Docker image
+        run: |
+          docker image inspect task-manager:${{ github.sha }}
