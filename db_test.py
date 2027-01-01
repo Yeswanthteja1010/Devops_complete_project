@@ -1,24 +1,16 @@
-import os
-import psycopg
+from database import get_db_connection
 
-try:
-    conn = psycopg.connect(
-        host=os.getenv("DB_HOST"),
-        port=os.getenv("DB_PORT"),
-        dbname=os.getenv("DB_NAME"),
-        user=os.getenv("DB_USER"),
-        password=os.getenv("DB_PASSWORD")
-    )
 
-    print("Successfully connected to PostgreSQL!")
+def test_database_connection():
+    conn = get_db_connection()
 
-    with conn.cursor() as cur:
-        cur.execute("SELECT current_database(), current_user;")
-        result = cur.fetchone()
-        print("Database:", result[0])
-        print("User:", result[1])
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_database(), current_user;")
+            result = cur.fetchone()
 
-    conn.close()
+        assert result[0] == "taskmanager_test"
+        assert result[1] == "taskuser"
 
-except Exception as e:
-    print("Database connection failed:", e)
+    finally:
+        conn.close()
