@@ -1,5 +1,5 @@
 FROM python:3.12-slim
-
+LABEL org.opencontainers.image.source="https://github.com/Yeswanthteja1010/Devops_complete_project"
 WORKDIR /app
 
 COPY requirements.txt .
